@@ -1,0 +1,65 @@
+name: Oracle A1 Sniper
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: oci-a1-sniper
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  snipe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install cryptography
+        run: pip install cryptography
+
+      - name: Run OCI A1 sniper
+        id: sniper
+        env:
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_KEY_PEM: ${{ secrets.OCI_KEY_PEM }}
+          OCI_AD: ${{ secrets.OCI_AD }}
+          OCI_SUBNET_ID: ${{ secrets.OCI_SUBNET_ID }}
+          OCI_IMAGE_ID: ${{ secrets.OCI_IMAGE_ID }}
+          OCI_SSH_PUB: ${{ secrets.OCI_SSH_PUB }}
+        run: |
+          set +e
+          python3 sniper.py
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "sniper.py exit code: $rc"
+
+      - name: Disable workflow when all instances are ready
+        if: steps.sniper.outputs.exit_code == '42'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/sniper.yml/disable" \
+            -H "Accept: application/vnd.github+json"
+          echo "Target instances ready — workflow disabled."
+
+      - name: Fail on fatal error
+        if: steps.sniper.outputs.exit_code != '0' && steps.sniper.outputs.exit_code != '42'
+        run: |
+          echo "sniper.py failed with exit code ${{ steps.sniper.outputs.exit_code }}"
+          exit 1
