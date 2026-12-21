@@ -2,7 +2,9 @@ name: Oracle A1 Sniper
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    # Safety net only: the running job chains the next run itself via
+    # workflow_dispatch. If a chain ever breaks, this recovers within 30 min.
+    - cron: "*/30 * * * *"
   workflow_dispatch: {}
 
 concurrency:
@@ -16,7 +18,9 @@ permissions:
 jobs:
   snipe:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # GitHub's hard limit is 6 hours (360 min). sniper.py loops for ~340 min,
+    # leaving headroom for setup, the dispatch step, and cancellation.
+    timeout-minutes: 350
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -47,6 +51,11 @@ jobs:
           rc=$?
           set -e
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" = "42" ]; then
+            echo "chain=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "chain=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "sniper.py exit code: $rc"
 
       - name: Disable workflow when all instances are ready
@@ -57,6 +66,20 @@ jobs:
           gh api -X PUT "repos/${{ github.repository }}/actions/workflows/sniper.yml/disable" \
             -H "Accept: application/vnd.github+json"
           echo "Target instances ready — workflow disabled."
+
+      - name: Cool down after a fatal error
+        if: steps.sniper.outputs.exit_code != '0' && steps.sniper.outputs.exit_code != '42'
+        run: sleep 60
+
+      - name: Chain next run (workflow_dispatch)
+        if: steps.sniper.outputs.chain == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/sniper.yml/dispatches" \
+            -H "Accept: application/vnd.github+json" \
+            -f ref=main
+          echo "Next run dispatched — queued in the oci-a1-sniper concurrency group."
 
       - name: Fail on fatal error
         if: steps.sniper.outputs.exit_code != '0' && steps.sniper.outputs.exit_code != '42'

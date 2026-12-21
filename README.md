@@ -6,10 +6,16 @@ in `ap-osaka-1` whenever host capacity opens up.
 
 - Workflow: `.github/workflows/sniper.yml`
 - Script: `sniper.py` (OCI REST API, HTTP Signature RSA-SHA256)
-- Schedule: every 15 minutes, with a 19-minute retry loop inside each run
-  (one attempt every ~60 seconds), serialized by a concurrency group.
-- When 2 `VM.Standard.A1.Flex` instances exist or are created, the workflow
-  disables itself automatically.
-
-All OCI credentials and identifiers live in **GitHub Actions Secrets**; no
-secrets, OCIDs, or keys are committed to this repository.
+- Continuous loop: each run tries once every ~60 seconds for up to 340 minutes
+  (`timeout-minutes: 350`, inside GitHub's 6-hour job limit). A concurrency group
+  (`oci-a1-sniper`, `cancel-in-progress: false`) keeps one run active at a time.
+- Self-chaining: unless the target is reached (exit code 42 → `ALL_READY`), the
+  last step dispatches the next run with `workflow_dispatch` using the job's
+  `GITHUB_TOKEN` (`permissions: actions: write`), so it starts the moment the
+  current run ends. When all instances are ready the workflow disables itself
+  and does not chain again.
+- Safety net: a `*/30 * * * *` schedule re-queues the workflow if a chain ever
+  breaks (the concurrency group serializes it behind the running job).
+- Logs never contain secrets, OCIDs, or IPs: credentials come only from GitHub
+  Actions Secrets (masked by the runner) and `sniper.py` redacts any
+  `ocid1.*` identifier before printing.

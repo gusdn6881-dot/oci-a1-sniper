@@ -8,6 +8,10 @@ Exit codes:
   0  - loop finished without reaching the target (time budget used up)
   1  - fatal error (bad credentials/request, quota, unexpected API response)
   42 - target number of A1.Flex instances reached/created (workflow disables itself)
+
+The workflow treats every exit code other than 42 as "keep going" and chains the
+next run via workflow_dispatch, so a single run lasts up to ~340 minutes and the
+next one starts the moment it ends.
 """
 
 import base64
@@ -16,6 +20,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -43,12 +48,27 @@ MEMORY_IN_GBS = 12.0
 TARGET_COUNT = 2
 NAME_PREFIX = "oracle-a1-2c12g"
 
-MAX_SECONDS = 1140  # 19 minutes — comfortably inside GitHub Actions limit
-ATTEMPT_INTERVAL = 60
+# 340 minutes (20,400 s) — leaves ~10 minutes of headroom inside the workflow's
+# timeout-minutes: 350 (GitHub's hard limit for a hosted job is 6 hours / 360 min).
+MAX_SECONDS = int(os.environ.get("SNIPER_MAX_SECONDS", str(340 * 60)))
+ATTEMPT_INTERVAL = int(os.environ.get("SNIPER_ATTEMPT_INTERVAL", "60"))
 RATE_LIMIT_SLEEP = 180
 KST = timezone(timedelta(hours=9))
 
 _PRIVATE_KEY = None
+
+# Never let these identifiers reach the logs of this public repository.
+_SENSITIVE_VALUES = [
+    v for v in (OCI_TENANCY, OCI_USER, OCI_FINGERPRINT, OCI_AD, OCI_SUBNET_ID, OCI_IMAGE_ID) if v
+]
+_OCID_PATTERN = re.compile(r"ocid1\.[A-Za-z0-9._-]+")
+
+
+def redact(text):
+    text = str(text)
+    for value in _SENSITIVE_VALUES:
+        text = text.replace(value, "[redacted]")
+    return _OCID_PATTERN.sub("[redacted-ocid]", text)
 
 
 def log(message):
@@ -56,7 +76,7 @@ def log(message):
     now_kst = now_utc.astimezone(KST)
     print(
         f"[{now_utc.strftime('%Y-%m-%d %H:%M:%S')} UTC / "
-        f"{now_kst.strftime('%Y-%m-%d %H:%M:%S')} KST] {message}",
+        f"{now_kst.strftime('%Y-%m-%d %H:%M:%S')} KST] {redact(message)}",
         flush=True,
     )
 
@@ -151,7 +171,7 @@ def list_active_a1_instances():
     if status != 200 or not isinstance(data, list):
         raise RuntimeError(
             f"GET /instances failed: HTTP {status} "
-            f"{json.dumps(data, ensure_ascii=False)[:2000]}"
+            f"{redact(json.dumps(data, ensure_ascii=False)[:2000])}"
         )
     return [
         inst
@@ -182,8 +202,8 @@ def render_error(data):
         code = data.get("code", "")
         message = data.get("message", "")
         if code or message:
-            return f"{code}: {message}".strip(": ")
-    return json.dumps(data, ensure_ascii=False)[:2000]
+            return redact(f"{code}: {message}".strip(": "))
+    return redact(json.dumps(data, ensure_ascii=False)[:2000])
 
 
 def sleep_within_budget(started_at, seconds):
@@ -233,7 +253,7 @@ def main():
         if status in (200, 201) and isinstance(data, dict) and data.get("id"):
             total_a1 = count + 1
             log(
-                f"#{attempt} CREATED id={data.get('id')} name={data.get('displayName')} "
+                f"#{attempt} CREATED name={data.get('displayName')} "
                 f"state={data.get('lifecycleState')} total_a1={total_a1}"
             )
             if total_a1 >= TARGET_COUNT:
