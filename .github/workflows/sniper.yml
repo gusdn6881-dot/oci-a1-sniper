@@ -5,7 +5,12 @@ on:
     # Safety net only: the running job chains the next run itself via
     # workflow_dispatch. If a chain ever breaks, this recovers within 30 min.
     - cron: "*/30 * * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      max_seconds:
+        description: "Loop budget in seconds for this run (default 20400 = 340 min)"
+        required: false
+        default: "20400"
 
 concurrency:
   group: oci-a1-sniper
@@ -45,6 +50,7 @@ jobs:
           OCI_SUBNET_ID: ${{ secrets.OCI_SUBNET_ID }}
           OCI_IMAGE_ID: ${{ secrets.OCI_IMAGE_ID }}
           OCI_SSH_PUB: ${{ secrets.OCI_SSH_PUB }}
+          SNIPER_MAX_SECONDS: ${{ inputs.max_seconds }}
         run: |
           set +e
           python3 sniper.py
