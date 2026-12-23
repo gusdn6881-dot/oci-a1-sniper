@@ -6,7 +6,8 @@ in `ap-osaka-1` whenever host capacity opens up.
 
 - Workflow: `.github/workflows/sniper.yml`
 - Script: `sniper.py` (OCI REST API, HTTP Signature RSA-SHA256)
-- Continuous loop: each run tries once every ~60 seconds for up to 340 minutes
+- Continuous loop: each run tries once every ~120 seconds for up to 340 minutes
+  (60s spacing tripped OCI tenant HTTP 429, so 120s keeps checks effective)
   (`timeout-minutes: 350`, inside GitHub's 6-hour job limit). A concurrency group
   (`oci-a1-sniper`, `cancel-in-progress: false`) keeps one run active at a time.
 - Self-chaining: unless the target is reached (exit code 42 → `ALL_READY`), the
