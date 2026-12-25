@@ -10,7 +10,10 @@ in `ap-osaka-1` whenever host capacity opens up.
   requests) for up to 340 minutes (`timeout-minutes: 350`, inside GitHub's
   6-hour job limit). 60s spacing tripped OCI tenant HTTP 429 on about half of
   attempts, so 120s was tried first (~122s per check); a 90s test on 2026-12-25
-  ran 7 consecutive capacity checks with 0 HTTP 429. A concurrency group
+  ran 7 consecutive capacity checks with 0 HTTP 429. A 75s test on 2026-12-25
+  evening hit HTTP 429 (`TooManyRequests`) on every other attempt (3 of 5 after
+  the first), cutting effective capacity checks to ~258s apart, so the interval
+  stays at 90s. A concurrency group
   (`oci-a1-sniper`, `cancel-in-progress: false`) keeps one run active at a time.
 - Self-chaining: unless the target is reached (exit code 42 → `ALL_READY`), the
   last step dispatches the next run with `workflow_dispatch` using the job's

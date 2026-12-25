@@ -51,11 +51,13 @@ NAME_PREFIX = "oracle-a1-2c12g"
 # 340 minutes (20,400 s) — leaves ~10 minutes of headroom inside the workflow's
 # timeout-minutes: 350 (GitHub's hard limit for a hosted job is 6 hours / 360 min).
 MAX_SECONDS = int(os.environ.get("SNIPER_MAX_SECONDS") or (340 * 60))
-# 75s between attempts (was 90s; 60s caused frequent tenant HTTP 429s).
+# 90s between attempts (was 120s; 60s caused frequent tenant HTTP 429s).
 # A 90s test on 2026-12-25 gave 7 consecutive "Out of capacity" checks at ~92s
 # spacing with no 429, vs ~122s per check at the previous 120s setting.
-# Testing 75s on 2026-12-25 evening.
-ATTEMPT_INTERVAL = int(os.environ.get("SNIPER_ATTEMPT_INTERVAL", "75"))
+# A 75s test on 2026-12-25 evening hit HTTP 429 (TooManyRequests) on every other
+# attempt (3 of 5 after #1), so effective capacity checks fell to ~258s apart.
+# Reverted to 90s.
+ATTEMPT_INTERVAL = int(os.environ.get("SNIPER_ATTEMPT_INTERVAL", "90"))
 RATE_LIMIT_SLEEP = 180
 KST = timezone(timedelta(hours=9))
 
