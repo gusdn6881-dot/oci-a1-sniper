@@ -45,7 +45,8 @@ OCI_BASE = f"https://{OCI_HOST}/20160918"
 SHAPE = "VM.Standard.A1.Flex"
 OCPUS = 2.0
 MEMORY_IN_GBS = 12.0
-TARGET_COUNT = 2
+# Target is a single 2 OCPU / 12 GB A1 instance (changed from 2 on 2026-12-25).
+TARGET_COUNT = 1
 NAME_PREFIX = "oracle-a1-2c12g"
 
 # 340 minutes (20,400 s) — leaves ~10 minutes of headroom inside the workflow's
@@ -265,7 +266,7 @@ def main():
             if total_a1 >= TARGET_COUNT:
                 log(f"ALL_READY count={total_a1}")
                 sys.exit(42)
-            # One instance launched; keep looping to catch the second one too.
+            # Below target (only when TARGET_COUNT > 1); keep looping for the next one.
             if not sleep_within_budget(started_at, 5):
                 log("Time budget reached; exiting 0")
                 sys.exit(0)

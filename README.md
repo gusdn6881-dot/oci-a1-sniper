@@ -1,8 +1,9 @@
 # Oracle A1 Sniper
 
 Public GitHub Actions workflow that retries creating Oracle Cloud Always Free
-`VM.Standard.A1.Flex` instances (2 OCPU / 12 GB RAM each, target 2 instances)
-in `ap-osaka-1` whenever host capacity opens up.
+`VM.Standard.A1.Flex` instance (2 OCPU / 12 GB RAM, target **1 instance** —
+`TARGET_COUNT = 1`; changed from 2 on 2026-12-25) in `ap-osaka-1` whenever
+host capacity opens up.
 
 - Workflow: `.github/workflows/sniper.yml`
 - Script: `sniper.py` (OCI REST API, HTTP Signature RSA-SHA256)
