@@ -48,6 +48,10 @@ MEMORY_IN_GBS = 12.0
 # Target is a single 2 OCPU / 12 GB A1 instance (changed from 2 on 2026-12-25).
 TARGET_COUNT = 1
 NAME_PREFIX = "oracle-a1-2c12g"
+# Boot volume size in GBs (OCI InstanceSourceViaImageDetails.bootVolumeSizeInGBs,
+# min 50 / max 32768). Requested 100 GB on 2026-12-26: Always Free total storage
+# is 200 GB, so one 100 GB boot volume uses half of the limit.
+BOOT_VOLUME_SIZE_IN_GBS = 100
 
 # 340 minutes (20,400 s) — leaves ~10 minutes of headroom inside the workflow's
 # timeout-minutes: 350 (GitHub's hard limit for a hosted job is 6 hours / 360 min).
@@ -195,7 +199,11 @@ def build_launch_payload(display_name):
         "displayName": display_name,
         "shape": SHAPE,
         "shapeConfig": {"ocpus": OCPUS, "memoryInGBs": MEMORY_IN_GBS},
-        "sourceDetails": {"sourceType": "image", "imageId": OCI_IMAGE_ID},
+        "sourceDetails": {
+            "sourceType": "image",
+            "imageId": OCI_IMAGE_ID,
+            "bootVolumeSizeInGBs": BOOT_VOLUME_SIZE_IN_GBS,
+        },
         "createVnicDetails": {
             "subnetId": OCI_SUBNET_ID,
             "assignPublicIp": True,
@@ -226,7 +234,7 @@ def main():
     attempt = 0
     log(
         f"Starting OCI A1 sniper: region={OCI_REGION} shape={SHAPE} "
-        f"{OCPUS:g} OCPU/{MEMORY_IN_GBS:g}GB target={TARGET_COUNT} "
+        f"{OCPUS:g} OCPU/{MEMORY_IN_GBS:g}GB boot={BOOT_VOLUME_SIZE_IN_GBS}GB target={TARGET_COUNT} "
         f"max_seconds={MAX_SECONDS}"
     )
 

@@ -1,7 +1,9 @@
 # Oracle A1 Sniper
 
 Public GitHub Actions workflow that retries creating Oracle Cloud Always Free
-`VM.Standard.A1.Flex` instance (2 OCPU / 12 GB RAM, target **1 instance** —
+`VM.Standard.A1.Flex` instance (2 OCPU / 12 GB RAM, **100 GB boot volume** —
+`BOOT_VOLUME_SIZE_IN_GBS = 100` in `sourceDetails.bootVolumeSizeInGBs`, added
+2026-12-26; target **1 instance** —
 `TARGET_COUNT = 1`; changed from 2 on 2026-12-25) in `ap-osaka-1` whenever
 host capacity opens up.
 
