@@ -20,10 +20,12 @@ import hashlib
 import http.client
 import json
 import os
+import random
 import re
 import sys
 import time
 import urllib.parse
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -64,6 +66,16 @@ MAX_SECONDS = int(os.environ.get("SNIPER_MAX_SECONDS") or (340 * 60))
 # Reverted to 90s.
 ATTEMPT_INTERVAL = int(os.environ.get("SNIPER_ATTEMPT_INTERVAL", "90"))
 RATE_LIMIT_SLEEP = 180
+# Jitter keeps waits from landing on a fixed beat: Out of capacity waits
+# 90-98s (never below the measured 90s safe floor), 429 waits 180-195s.
+CAPACITY_JITTER_MAX = 8
+RATE_LIMIT_JITTER_MAX = 15
+# Transient errors (network status 0, HTTP 502/503/504) are retried inside the
+# loop instead of exiting at once; after this many in a row we exit 1 so the
+# workflow's cooldown + re-chain logic takes over.
+TRANSIENT_HTTP_STATUSES = (502, 503, 504)
+MAX_CONSECUTIVE_TRANSIENT_ERRORS = 5
+TRANSIENT_RETRY_SLEEP = 10
 KST = timezone(timedelta(hours=9))
 
 _PRIVATE_KEY = None
@@ -101,7 +113,23 @@ def get_private_key():
     return _PRIVATE_KEY
 
 
-def oci_request(method, url, body=None, timeout=25):
+class OciRequestError(Exception):
+    def __init__(self, method, path, status, data):
+        self.method = method
+        self.path = path
+        self.status = status
+        self.data = data
+        super().__init__(
+            f"{method} {path} failed: HTTP {status} {render_error(data)}"
+        )
+
+
+def is_transient_status(status):
+    """Network error (status 0) or a gateway 5xx — worth retrying in the loop."""
+    return status == 0 or status in TRANSIENT_HTTP_STATUSES
+
+
+def oci_request(method, url, body=None, timeout=25, extra_headers=None):
     """Sign and send an OCI REST request (HTTP Signature, RSA-SHA256)."""
     parsed = urllib.parse.urlparse(url)
     host = parsed.netloc
@@ -139,6 +167,10 @@ def oci_request(method, url, body=None, timeout=25):
         f'Signature version="1",headers="{" ".join(signed_headers)}",'
         f'keyId="{key_id}",algorithm="rsa-sha256",signature="{signature_b64}"'
     )
+    # Extra headers (e.g. opc-retry-token) are sent unsigned: they are not in
+    # signed_headers, so the RSA-SHA256 signature stays exactly as before.
+    if extra_headers:
+        headers.update(extra_headers)
 
     conn = http.client.HTTPSConnection(host, timeout=timeout)
     try:
@@ -156,12 +188,12 @@ def oci_request(method, url, body=None, timeout=25):
     return status, data
 
 
-def api_request(method, url, body=None, retry_401=3):
+def api_request(method, url, body=None, retry_401=3, extra_headers=None):
     """OCI request with 401 retry (new API keys sometimes take a moment)."""
     status, data = 0, {}
     for attempt in range(retry_401 + 1):
         try:
-            status, data = oci_request(method, url, body)
+            status, data = oci_request(method, url, body, extra_headers=extra_headers)
         except Exception as exc:  # network/transient
             status, data = 0, {"message": f"{type(exc).__name__}: {exc}"}
             log(f"network error during {method} {url}: {type(exc).__name__}: {exc}")
@@ -180,10 +212,7 @@ def list_active_a1_instances():
     url = f"{OCI_BASE}/instances?compartmentId={urllib.parse.quote(OCI_TENANCY)}"
     status, data = api_request("GET", url)
     if status != 200 or not isinstance(data, list):
-        raise RuntimeError(
-            f"GET /instances failed: HTTP {status} "
-            f"{redact(json.dumps(data, ensure_ascii=False)[:2000])}"
-        )
+        raise OciRequestError("GET", "/instances", status, data)
     return [
         inst
         for inst in data
@@ -240,12 +269,38 @@ def main():
 
     while True:
         attempt += 1
+        transient_streak = 0
 
-        try:
-            active = list_active_a1_instances()
-        except Exception as exc:
-            log(f"#{attempt} FATAL list error: {exc}")
-            sys.exit(1)
+        # GET /instances: a transient failure (network error / 502 / 503 / 504)
+        # is retried in place; an auth/permission/request error is still fatal.
+        while True:
+            try:
+                active = list_active_a1_instances()
+                break
+            except OciRequestError as exc:
+                if not is_transient_status(exc.status):
+                    log(f"#{attempt} FATAL list error: {exc}")
+                    sys.exit(1)
+                transient_streak += 1
+                log(
+                    f"#{attempt} GET /instances transient error (HTTP {exc.status}, "
+                    f"consecutive={transient_streak}/{MAX_CONSECUTIVE_TRANSIENT_ERRORS}): "
+                    f"{render_error(exc.data)} — retrying in {TRANSIENT_RETRY_SLEEP}s"
+                )
+            except Exception as exc:
+                log(f"#{attempt} FATAL list error: {type(exc).__name__}: {exc}")
+                sys.exit(1)
+            if transient_streak >= MAX_CONSECUTIVE_TRANSIENT_ERRORS:
+                log(
+                    f"#{attempt} FATAL {transient_streak} consecutive transient errors "
+                    f"on GET /instances; exiting 1"
+                )
+                sys.exit(1)
+            if not sleep_within_budget(started_at, TRANSIENT_RETRY_SLEEP):
+                log("Time budget reached; exiting 0")
+                sys.exit(0)
+        # A definitive GET response ends any transient-error streak.
+        transient_streak = 0
 
         count = len(active)
         if count >= TARGET_COUNT:
@@ -256,11 +311,47 @@ def main():
         display_name = f"{NAME_PREFIX}-{next_idx}"
         payload = build_launch_payload(display_name)
 
-        try:
-            status, data = api_request("POST", f"{OCI_BASE}/instances", payload)
-        except Exception as exc:
-            log(f"#{attempt} FATAL launch exception: {type(exc).__name__}: {exc}")
-            sys.exit(1)
+        # One opc-retry-token per logical creation attempt. When the outcome of
+        # a request is ambiguous (network error / 502 / 503 / 504) the retry
+        # reuses the same token so OCI cannot create a second instance; a
+        # definitive answer (capacity, 429, 200/201) moves to a fresh UUID.
+        retry_token = str(uuid.uuid4())
+        log(
+            f"#{attempt} POST /instances name={display_name} "
+            f"opc-retry-token={retry_token[:8]}…"
+        )
+        while True:
+            try:
+                status, data = api_request(
+                    "POST",
+                    f"{OCI_BASE}/instances",
+                    payload,
+                    extra_headers={"opc-retry-token": retry_token},
+                )
+            except Exception as exc:
+                log(f"#{attempt} FATAL launch exception: {type(exc).__name__}: {exc}")
+                sys.exit(1)
+
+            if not is_transient_status(status):
+                break
+
+            transient_streak += 1
+            log(
+                f"#{attempt} POST /instances transient error (HTTP {status}, "
+                f"opc-retry-token={retry_token[:8]}…, "
+                f"consecutive={transient_streak}/{MAX_CONSECUTIVE_TRANSIENT_ERRORS}): "
+                f"{render_error(data)} — retrying with the same token in "
+                f"{TRANSIENT_RETRY_SLEEP}s"
+            )
+            if transient_streak >= MAX_CONSECUTIVE_TRANSIENT_ERRORS:
+                log(
+                    f"#{attempt} FATAL {transient_streak} consecutive transient errors "
+                    f"on POST /instances; exiting 1"
+                )
+                sys.exit(1)
+            if not sleep_within_budget(started_at, TRANSIENT_RETRY_SLEEP):
+                log("Time budget reached; exiting 0")
+                sys.exit(0)
 
         code = str(data.get("code", "")) if isinstance(data, dict) else ""
         message = str(data.get("message", "")) if isinstance(data, dict) else ""
@@ -283,11 +374,19 @@ def main():
         if status == 500 and (
             "Out of host capacity" in message or "Out of capacity" in message
         ):
-            log(f"#{attempt} Out of capacity (name={display_name})")
-            sleep_seconds = ATTEMPT_INTERVAL
+            sleep_seconds = ATTEMPT_INTERVAL + random.uniform(0, CAPACITY_JITTER_MAX)
+            log(
+                f"#{attempt} Out of capacity (name={display_name}); sleeping "
+                f"{sleep_seconds:.1f}s "
+                f"(interval {ATTEMPT_INTERVAL}s + jitter 0-{CAPACITY_JITTER_MAX}s)"
+            )
         elif status == 429 or code == "TooManyRequests":
-            log(f"#{attempt} Rate limited (HTTP {status} {code}): {message}")
-            sleep_seconds = RATE_LIMIT_SLEEP
+            sleep_seconds = RATE_LIMIT_SLEEP + random.uniform(0, RATE_LIMIT_JITTER_MAX)
+            log(
+                f"#{attempt} Rate limited (HTTP {status} {code}): {message}; sleeping "
+                f"{sleep_seconds:.1f}s "
+                f"(cooldown {RATE_LIMIT_SLEEP}s + jitter 0-{RATE_LIMIT_JITTER_MAX}s)"
+            )
         else:
             log(
                 f"#{attempt} FATAL HTTP {status} {render_error(data)} "
